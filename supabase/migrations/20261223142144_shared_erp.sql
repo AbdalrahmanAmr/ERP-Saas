@@ -1,5 +1,3 @@
-create extension if not exists pgcrypto;
-
 create table public.companies (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(trim(name)) between 2 and 120),
@@ -16,6 +14,8 @@ create table public.company_members (
   created_at timestamptz not null default now(),
   primary key (company_id, user_id)
 );
+create index company_members_user_id_idx
+  on public.company_members (user_id);
 
 create table public.accounts (
   id uuid primary key default gen_random_uuid(),
@@ -118,7 +118,9 @@ create index sales_invoices_company_date_idx
 create index purchase_bills_company_date_idx
   on public.purchase_bills (company_id, bill_date desc);
 
-create or replace function public.has_company_role(
+create schema if not exists private;
+
+create or replace function private.has_company_role(
   target_company uuid,
   allowed_roles text[]
 )
@@ -126,7 +128,7 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
   select exists (
     select 1
@@ -137,14 +139,15 @@ as $$
   );
 $$;
 
-revoke all on function public.has_company_role(uuid, text[]) from public;
-grant execute on function public.has_company_role(uuid, text[]) to authenticated;
+revoke all on function private.has_company_role(uuid, text[]) from public, anon;
+grant usage on schema private to authenticated;
+grant execute on function private.has_company_role(uuid, text[]) to authenticated;
 
 create or replace function public.create_company(company_name text)
 returns uuid
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   new_company_id uuid;
@@ -191,14 +194,14 @@ create or replace function public.create_journal_entry(
 returns uuid
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   new_entry_id uuid;
   debit_total numeric(18, 2);
   credit_total numeric(18, 2);
 begin
-  if not public.has_company_role(
+  if not private.has_company_role(
     target_company,
     array['owner', 'admin', 'accountant']
   ) then
@@ -218,6 +221,8 @@ begin
       or line.credit is null
       or line.debit < 0
       or line.credit < 0
+      or line.debit <> round(line.debit, 2)
+      or line.credit <> round(line.credit, 2)
       or (line.debit = 0 and line.credit = 0)
       or (line.debit > 0 and line.credit > 0)
   ) then
@@ -271,14 +276,14 @@ create or replace function public.create_business_document(
 returns uuid
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   receivable_or_payable uuid;
   revenue_or_expense uuid;
   journal_id uuid;
 begin
-  if not public.has_company_role(
+  if not private.has_company_role(
     target_company,
     array['owner', 'admin', 'accountant']
   ) then
@@ -286,6 +291,12 @@ begin
   end if;
   if document_amount is null or document_amount <= 0 then
     raise exception 'Document amount must be greater than zero.';
+  end if;
+  if document_amount <> round(document_amount, 2) then
+    raise exception 'Document amount cannot have more than two decimal places.';
+  end if;
+  if document_date is null or document_due_date < document_date then
+    raise exception 'Document due date cannot be before its issue date.';
   end if;
   if length(trim(document_number)) = 0 or length(trim(counterparty)) = 0 then
     raise exception 'Document number and customer or supplier are required.';
@@ -358,10 +369,10 @@ returns table (member_id uuid, member_email text, member_role text)
 language plpgsql
 stable
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 begin
-  if not public.has_company_role(
+  if not private.has_company_role(
     target_company,
     array['owner', 'admin', 'accountant', 'viewer']
   ) then
@@ -385,19 +396,22 @@ create or replace function public.add_company_member(
 returns void
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   invited_user_id uuid;
 begin
-  if not public.has_company_role(target_company, array['owner', 'admin']) then
+  if member_email is null or length(trim(member_email)) = 0 then
+    raise exception 'Member email is required.';
+  end if;
+  if not private.has_company_role(target_company, array['owner', 'admin']) then
     raise exception 'Only a company owner or admin can add team members.';
   end if;
   if member_role not in ('admin', 'accountant', 'viewer') then
     raise exception 'Choose an allowed company role.';
   end if;
   if member_role = 'admin'
-     and not public.has_company_role(target_company, array['owner']) then
+     and not private.has_company_role(target_company, array['owner']) then
     raise exception 'Only the owner can assign the admin role.';
   end if;
 
@@ -416,11 +430,11 @@ begin
 end;
 $$;
 
-revoke all on function public.create_company(text) from public;
-revoke all on function public.create_journal_entry(uuid, text, date, text, jsonb) from public;
-revoke all on function public.create_business_document(uuid, text, date, date, text, numeric, boolean) from public;
-revoke all on function public.list_company_members(uuid) from public;
-revoke all on function public.add_company_member(uuid, text, text) from public;
+revoke all on function public.create_company(text) from public, anon;
+revoke all on function public.create_journal_entry(uuid, text, date, text, jsonb) from public, anon;
+revoke all on function public.create_business_document(uuid, text, date, date, text, numeric, boolean) from public, anon;
+revoke all on function public.list_company_members(uuid) from public, anon;
+revoke all on function public.add_company_member(uuid, text, text) from public, anon;
 
 grant execute on function public.create_company(text) to authenticated;
 grant execute on function public.create_journal_entry(uuid, text, date, text, jsonb) to authenticated;
@@ -438,17 +452,6 @@ alter table public.purchase_bills enable row level security;
 alter table public.inventory_items enable row level security;
 alter table public.employees enable row level security;
 
-grant select, insert, update, delete on
-  public.companies,
-  public.company_members,
-  public.accounts,
-  public.journal_entries,
-  public.journal_lines,
-  public.sales_invoices,
-  public.purchase_bills,
-  public.inventory_items,
-  public.employees
-to authenticated;
 revoke all on
   public.companies,
   public.company_members,
@@ -459,66 +462,80 @@ revoke all on
   public.purchase_bills,
   public.inventory_items,
   public.employees
-from anon;
+from public, anon, authenticated;
+
+grant select, update on public.companies to authenticated;
+grant select on public.company_members to authenticated;
+grant select, insert, update, delete on public.accounts to authenticated;
+grant select on
+  public.journal_entries,
+  public.journal_lines,
+  public.sales_invoices,
+  public.purchase_bills
+to authenticated;
+grant select, insert, update, delete on
+  public.inventory_items,
+  public.employees
+to authenticated;
 
 create policy "company members can read their companies"
   on public.companies for select to authenticated
-  using (public.has_company_role(id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "company owners and admins can update company settings"
   on public.companies for update to authenticated
-  using (public.has_company_role(id, array['owner', 'admin']))
-  with check (public.has_company_role(id, array['owner', 'admin']));
+  using (private.has_company_role(id, array['owner', 'admin']))
+  with check (private.has_company_role(id, array['owner', 'admin']));
 
 create policy "members can read memberships in their companies"
   on public.company_members for select to authenticated
   using (
     user_id = auth.uid()
-    or public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer'])
+    or private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer'])
   );
 
 create policy "members can read company accounts"
   on public.accounts for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "accountants can create company accounts"
   on public.accounts for insert to authenticated
-  with check (public.has_company_role(company_id, array['owner', 'admin', 'accountant']));
+  with check (private.has_company_role(company_id, array['owner', 'admin', 'accountant']));
 create policy "accountants can update company accounts"
   on public.accounts for update to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant']))
-  with check (public.has_company_role(company_id, array['owner', 'admin', 'accountant']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant']))
+  with check (private.has_company_role(company_id, array['owner', 'admin', 'accountant']));
 create policy "admins can delete company accounts"
   on public.accounts for delete to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin']));
+  using (private.has_company_role(company_id, array['owner', 'admin']));
 
 create policy "members can read journal entries"
   on public.journal_entries for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "members can read journal lines"
   on public.journal_lines for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 
 create policy "members can read sales invoices"
   on public.sales_invoices for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "members can read purchase bills"
   on public.purchase_bills for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 
 create policy "members can read inventory items"
   on public.inventory_items for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "accountants can manage inventory items"
   on public.inventory_items for all to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant']))
-  with check (public.has_company_role(company_id, array['owner', 'admin', 'accountant']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant']))
+  with check (private.has_company_role(company_id, array['owner', 'admin', 'accountant']));
 
 create policy "members can read employees"
   on public.employees for select to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
+  using (private.has_company_role(company_id, array['owner', 'admin', 'accountant', 'viewer']));
 create policy "admins can manage employee records"
   on public.employees for all to authenticated
-  using (public.has_company_role(company_id, array['owner', 'admin']))
-  with check (public.has_company_role(company_id, array['owner', 'admin']));
+  using (private.has_company_role(company_id, array['owner', 'admin']))
+  with check (private.has_company_role(company_id, array['owner', 'admin']));
 
 do $$
 declare

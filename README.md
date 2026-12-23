@@ -12,12 +12,20 @@
 ## إعداد Supabase
 
 1. أنشئ مشروع Supabase.
-2. نفّذ `supabase/migrations/202612230001_shared_erp.sql` مرة واحدة في SQL Editor أو عبر Supabase CLI.
+2. اربط المستودع بالمشروع عبر Supabase CLI (`npx supabase login` ثم `npx supabase link --project-ref YOUR_PROJECT_REF`) وشغّل `npx supabase db push` لتطبيق جميع ملفات الترحيل بالترتيب. أو نفّذ ملفات `supabase/migrations/` يدويًا في SQL Editor حسب ترتيب أسمائها.
 3. من إعدادات المشروع خذ **Project URL** و**Publishable key** (أو المفتاح العام القديم `anon`).
 4. لا تضع `service_role` في أي تطبيق أو متغير بناء؛ التطبيقات تستخدم مفتاحًا عامًا فقط، وتعتمد صلاحيات البيانات على RLS ودوال قاعدة البيانات.
 5. لإنشاء المستخدمين، فعّل Email/Password في إعدادات Authentication. إذا كان تأكيد البريد مطلوبًا، يسجل المستخدم الدخول بعد تأكيده.
 
 إضافة أعضاء الفريق متاحة للمستخدمين الذين أنشؤوا حسابًا بالفعل. لا توجد حاليًا دعوات بريدية آلية.
+
+لتشغيل Supabase محليًا أو إجراء اختبارات قاعدة البيانات، ثبّت Docker وSupabase CLI:
+
+```powershell
+npx supabase start
+```
+
+تنشأ ملفات الترحيل الجديدة بأمر `npx supabase migration new <name>`؛ لا تعدّل مخطط الإنتاج يدويًا من Dashboard من دون إضافة التغيير إلى ترحيل في المستودع.
 
 ## تشغيل تطبيق بعينه
 
@@ -53,7 +61,7 @@ flutter build web --release --dart-define=SUPABASE_URL=... --dart-define=SUPABAS
 
 ## GitHub Actions والإصدارات
 
-ارفع المشروع إلى GitHub، واجعل المستودع **عامًا** كي تكون ملفات الإصدارات متاحة للتنزيل للجميع. أضف متغيري Actions التاليين في **Settings → Secrets and variables → Actions**:
+المستودع موجود في GitHub. أضف متغيري Actions التاليين في **Settings → Secrets and variables → Actions** إذا أردت إعادة ضبطهما أو ربطهما بمشروع مختلف:
 
 - `SUPABASE_URL`
 - `SUPABASE_PUBLISHABLE_KEY`
