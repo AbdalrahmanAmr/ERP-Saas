@@ -1,0 +1,192 @@
+name: Flutter CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Format, analyze, and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed packages/erp_core/lib packages/erp_core/test apps/mobile_desktop/lib apps/mobile_desktop/test apps/web/lib apps/web/test
+      - name: Test shared package
+        working-directory: packages/erp_core
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+      - name: Test mobile and desktop app
+        working-directory: apps/mobile_desktop
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+      - name: Test web app
+        working-directory: apps/web
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  android:
+    name: Android APK
+    if: github.event_name != 'pull_request'
+    needs: quality
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Require cloud configuration for tagged releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [[ -z "$SUPABASE_URL" || -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "::error::Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in repository Actions secrets."
+            exit 1
+          fi
+      - name: Install dependencies
+        working-directory: apps/mobile_desktop
+        run: flutter pub get
+      - name: Build release APK
+        working-directory: apps/mobile_desktop
+        run: flutter build apk --release --dart-define="SUPABASE_URL=$SUPABASE_URL" --dart-define="SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY"
+      - name: Name APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: apps/mobile_desktop
+        run: cp build/app/outputs/flutter-apk/app-release.apk Daftar-Android.apk
+      - name: Upload APK for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: daftar-android-apk
+          path: apps/mobile_desktop/Daftar-Android.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows desktop
+    if: github.event_name != 'pull_request'
+    needs: quality
+    runs-on: windows-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Require cloud configuration for tagged releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          if (-not $env:SUPABASE_URL -or -not $env:SUPABASE_PUBLISHABLE_KEY) {
+            throw "Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in repository Actions secrets."
+          }
+      - name: Install dependencies
+        working-directory: apps/mobile_desktop
+        run: flutter pub get
+      - name: Build Windows release
+        working-directory: apps/mobile_desktop
+        run: flutter build windows --release --dart-define="SUPABASE_URL=$env:SUPABASE_URL" --dart-define="SUPABASE_PUBLISHABLE_KEY=$env:SUPABASE_PUBLISHABLE_KEY"
+      - name: Package Windows app
+        working-directory: apps/mobile_desktop
+        run: Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "Daftar-Windows-x64.zip" -Force
+      - name: Upload Windows build for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: daftar-windows-x64
+          path: apps/mobile_desktop/Daftar-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  web:
+    name: Web app
+    if: github.event_name != 'pull_request'
+    needs: quality
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Require cloud configuration for tagged releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [[ -z "$SUPABASE_URL" || -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "::error::Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in repository Actions secrets."
+            exit 1
+          fi
+      - name: Install dependencies
+        working-directory: apps/web
+        run: flutter pub get
+      - name: Build web release
+        working-directory: apps/web
+        run: flutter build web --release --dart-define="SUPABASE_URL=$SUPABASE_URL" --dart-define="SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY"
+      - name: Package web app
+        working-directory: apps/web
+        run: cd build && zip -rq ../Daftar-Web.zip web
+      - name: Upload web build for release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: daftar-web
+          path: apps/web/Daftar-Web.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: daftar-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
